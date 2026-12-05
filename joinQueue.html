@@ -70,6 +70,23 @@
 
     #toast-msg { margin-top: 0.2rem; color: var(--muted); font-size: 0.9rem; }
 
+    /* Smart wait estimate + shorter-wait suggestion (Final Project) */
+    .smart-box {
+      margin-top: 0.75rem;
+      padding: 0.85rem 1rem;
+      background: var(--blue-light);
+      border-left: 4px solid var(--blue-dark);
+      border-radius: 6px;
+    }
+    .smart-box p { margin: 0; color: var(--text); line-height: 1.5; }
+    .smart-box .smart-basis { margin-top: 0.3rem; color: var(--muted); font-size: 0.9rem; }
+    .smart-suggestion {
+      display: flex; flex-wrap: wrap; align-items: center; gap: 0.75rem;
+      margin-top: 0.75rem; padding: 0.75rem 1rem;
+      background: var(--purple-light); border-radius: 6px;
+    }
+    .smart-suggestion p { margin: 0; font-weight: 600; color: var(--purple-dark); }
+
     @media (max-width: 700px) {
       .history-table { display: block; overflow-x: auto; }
     }
@@ -125,6 +142,15 @@
               <option value="Dr. Cole">Dr. Cole (about 30 min per visit)</option>
             </select>
             <div id="service-error" class="error"></div>
+            <!-- smart estimate for joining now (filled by smartWait.js) -->
+            <div id="join-smart" class="smart-box" hidden>
+              <p id="join-smart-text"></p>
+              <p id="join-smart-basis" class="smart-basis"></p>
+              <div id="join-smart-suggestion" class="smart-suggestion" hidden>
+                <p id="join-smart-suggestion-text"></p>
+                <button type="button" class="btn-small btn-blue" id="join-smart-pick">Choose instead</button>
+              </div>
+            </div>
           </fieldset>
 
           <fieldset>
@@ -152,6 +178,11 @@
         <h2 id="status-title">Live Position: #3 in Line</h2>
         <p><strong>Service:</strong> <span id="status-service-name"> Psychiatric Walk-In Evaluation</span></p>
         <p><strong>Estimated Wait Time:</strong> <span id="status-wait-time">15 minutes</span></p>
+        <p id="status-wait-basis" class="smart-basis" style="margin-top:-0.75rem; font-size:0.9rem;"></p>
+        <div id="status-suggestion" class="smart-suggestion" hidden style="margin-bottom:1.25rem;">
+          <p id="status-suggestion-text"></p>
+          <button type="button" class="btn-small btn-blue" id="status-switch">Switch</button>
+        </div>
         <p><strong>Current Status Phase:</strong> <span id="status-phase" style="font-weight: 600; color: var(--blue-dark);">Waiting for provider assignment</span></p>
 
         <div class="card-actions">
@@ -204,6 +235,7 @@
     <p id="toast-msg"></p>
   </div>
 
+  <script src="smartWait.js"></script>
   <script>
     // ----- screen switching -----
     // The nav links point to joinQueue.html#dashboard, #join, #status, #history,
@@ -377,37 +409,108 @@
       }
 
       if (valid) {
-        // 1. add the patient to the real queue (position + wait come from QueueService)
-        const joined = await joinBackendQueue(trimmed, contact.value.trim(), service.value);
-        if (joined.error) {
-          showToast("Couldn't join", joined.error);
-          return;
+        const ok = await joinService(trimmed, contact.value.trim(), service.value);
+        if (ok) {
+          showToast("Success!", "You have successfully joined the queue.");
+          switchScreen("status");
         }
-        const item = joined.item;
-        const joining = {
-          id: item.id,
-          serviceName: item.serviceName,
-          position: item.position,
-          estimatedWaitMinutes: item.estimatedWaitMinutes
-        };
-        const waitMinutes = joining.estimatedWaitMinutes;
-
-        // 2. tell the Notification + History modules -> "joined" notification + history entry
-        const error = await sendQueueEvent("joined", joining);
-        if (error) {
-          await leaveBackendQueue(item.id);   // undo step 1 so both stay in sync
-          showToast("Couldn't join", error);  // e.g. already in a queue
-          return;
-        }
-
-        currentQueue = joining;
-        document.getElementById("status-service-name").textContent = service.value;
-        document.getElementById("status-title").textContent = "Live Position: #" + currentQueue.position + " in Line";
-        document.getElementById("status-wait-time").textContent = waitMinutes + " minutes";
-
-        showToast("Success!", "You have successfully joined the queue.");
-        switchScreen("status");
       }
+    });
+
+    // who joined (kept so "Switch" can re-join another service with the same details)
+    let joinDetails = null;
+
+    // Joins one service and fills the status screen. Returns true on success.
+    async function joinService(name, contact, serviceName) {
+      // 1. add the patient to the real queue (position comes from the Queue module)
+      const joined = await joinBackendQueue(name, contact, serviceName);
+      if (joined.error) {
+        showToast("Couldn't join", joined.error);
+        return false;
+      }
+      const item = joined.item;
+
+      // 2. smart estimate for this exact place in line (falls back to the basic estimate)
+      const smart = await fetchSmartWait(item.serviceName, item.position);
+      const joining = {
+        id: item.id,
+        serviceName: item.serviceName,
+        position: item.position,
+        estimatedWaitMinutes: smart ? smart.estimatedMinutes : item.estimatedWaitMinutes
+      };
+
+      // 3. tell the Notification + History modules -> "joined" notification + history entry
+      const error = await sendQueueEvent("joined", joining);
+      if (error) {
+        await leaveBackendQueue(item.id);   // undo step 1 so both stay in sync
+        showToast("Couldn't join", error);  // e.g. already in a queue
+        return false;
+      }
+
+      currentQueue = joining;
+      joinDetails = { name, contact };
+      document.getElementById("status-service-name").textContent = item.serviceName;
+      document.getElementById("status-title").textContent = "Live Position: #" + currentQueue.position + " in Line";
+      showStatusEstimate(smart, joining.estimatedWaitMinutes);
+      return true;
+    }
+
+    // ----- smart wait estimate on the status screen -----
+    function showStatusEstimate(smart, minutes) {
+      document.getElementById("status-wait-time").textContent = formatWait(minutes);
+      document.getElementById("status-wait-basis").textContent = describeBasis(smart);
+      const box = document.getElementById("status-suggestion");
+      const text = suggestionText(smart);
+      box.hidden = !text;
+      document.getElementById("status-suggestion-text").textContent = text;
+      box.dataset.service = smart && smart.suggestion ? smart.suggestion.service : "";
+    }
+
+    // "Switch": leave this queue and join the suggested one
+    document.getElementById("status-switch").addEventListener("click", async function () {
+      const target = document.getElementById("status-suggestion").dataset.service;
+      if (!target || !currentQueue || !joinDetails) return;
+      if (!confirm(`Leave ${currentQueue.serviceName} and join ${target} instead?`)) return;
+
+      const old = currentQueue;
+      await leaveBackendQueue(old.id);
+      await sendQueueEvent("left", old);
+      currentQueue = null;
+
+      if (await joinService(joinDetails.name, joinDetails.contact, target)) {
+        showToast("Switched", `You're now in line for ${target}.`);
+      } else {
+        // couldn't get into the new queue -> put them back where they were
+        await joinService(joinDetails.name, joinDetails.contact, old.serviceName);
+      }
+    });
+
+    // ----- smart estimate before joining (updates when the service changes) -----
+    async function updateJoinEstimate() {
+      const select = document.getElementById("service-select");
+      const box = document.getElementById("join-smart");
+      if (!select.value) { box.hidden = true; return; }
+
+      const chosen = select.value;
+      const smart = await fetchSmartWait(chosen, null);
+      if (select.value !== chosen) return;          // they picked another service while this loaded
+      if (!smart) { box.hidden = true; return; }    // no database -> keep the page as it was
+
+      document.getElementById("join-smart-text").textContent = describeJoinNow(smart);
+      document.getElementById("join-smart-basis").textContent = describeBasis(smart);
+      const suggestion = document.getElementById("join-smart-suggestion");
+      const text = suggestionText(smart);
+      suggestion.hidden = !text;
+      document.getElementById("join-smart-suggestion-text").textContent = text;
+      suggestion.dataset.service = smart.suggestion ? smart.suggestion.service : "";
+      box.hidden = false;
+    }
+    document.getElementById("service-select").addEventListener("change", updateJoinEstimate);
+    document.getElementById("join-smart-pick").addEventListener("click", function () {
+      const target = document.getElementById("join-smart-suggestion").dataset.service;
+      if (!target) return;
+      document.getElementById("service-select").value = target;
+      updateJoinEstimate();
     });
 
     async function leaveQueue() {
