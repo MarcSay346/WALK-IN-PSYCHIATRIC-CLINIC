@@ -14,30 +14,5 @@ Color Scheme:
 
 
 
-1) 2Installation..install git and .net10
-winget install Git.Git
-
-winget install Microsoft.DotNet.SDK.10
-
-2) Close powershell and get a branddd new one...
-
-git --version
-dotnet --version
-
-
-
-3) need password...
-cd C:\Users\marcs\Documents\WALK-IN-PSYCHIATRIC-CLINIC\ClinicApi -- just my example...but open this path and put in the password
-cd into ClinicApi
-
-4) then run...
-dotnet run
-
-
-
-after try...
-5) cd ~\Documents\WALK-IN-PSYCHIATRIC-CLINIC
-git pull
-cd ClinicApi
-dotnet run
+CONTRIBUTIONS:
 
